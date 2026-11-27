@@ -1,0 +1,124 @@
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import time
+import requests
+
+BASE_URL = "https://api.searchad.naver.com"
+
+
+class NaverAdClient:
+    def __init__(self, name, customer_id, api_key, secret_key):
+        self.name = name
+        self.customer_id = str(customer_id).strip()
+        self.api_key = str(api_key).strip()
+        self.secret_key = str(secret_key).strip()
+
+    def is_configured(self):
+        return bool(self.customer_id and self.api_key and self.secret_key)
+
+    def _headers(self, method, uri):
+        timestamp = str(round(time.time() * 1000))
+        message = f"{timestamp}.{method}.{uri}"
+        signature = base64.b64encode(
+            hmac.new(
+                self.secret_key.encode("utf-8"),
+                message.encode("utf-8"),
+                hashlib.sha256,
+            ).digest()
+        ).decode("utf-8")
+        return {
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Timestamp": timestamp,
+            "X-API-KEY": self.api_key,
+            "X-Customer": self.customer_id,
+            "X-Signature": signature,
+        }
+
+    def request(self, method, uri, params=None, body=None):
+        res = requests.request(
+            method, BASE_URL + uri, headers=self._headers(method, uri),
+            params=params, json=body, timeout=15
+        )
+        if not res.ok:
+            raise Exception(f"{res.status_code} | {res.text}")
+        return res.json() if res.text else {}
+
+    def set_all_campaigns_lock(self, pause: bool):
+        updated = 0
+        for camp in self.request("GET", "/ncc/campaigns"):
+            cid = camp["nccCampaignId"]
+            if camp.get("userLock") != pause:
+                camp["userLock"] = pause
+                self.request("PUT", f"/ncc/campaigns/{cid}", params={"fields": "userLock"}, body=camp)
+                updated += 1
+        return updated
+
+    def set_all_adgroups_bid(self, bid_amount: int):
+        updated, skipped = 0, 0
+        for grp in self.request("GET", "/ncc/adgroups"):
+            if "자동" in grp.get("name", ""):
+                skipped += 1
+                continue
+            gid = grp["nccAdgroupId"]
+            grp["bidAmt"] = int(bid_amount)
+            try:
+                self.request("PUT", f"/ncc/adgroups/{gid}", params={"fields": "bidAmt"}, body=grp)
+                updated += 1
+            except Exception as e:
+                if "AdVoost is ON" in str(e) or "3755" in str(e):
+                    skipped += 1
+                else:
+                    raise e
+        return updated, skipped
+
+
+def main():
+    raw_json = os.environ.get("ACCOUNTS_JSON", "").strip()
+    if not raw_json:
+        raise RuntimeError("ACCOUNTS_JSON 시크릿이 비어 있습니다.")
+
+    accounts = json.loads(raw_json)
+
+    # 한국 시간(KST) 기준 현재 시각 계산
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    now = datetime.datetime.now(kst)
+    hour = now.hour
+
+    if hour >= 21 or hour < 6:
+        mode = "NIGHT_PAUSE"
+    elif (7 <= hour < 10) or (15 <= hour < 17):
+        mode = "PEAK"
+    else:
+        mode = "NORMAL"
+
+    print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')} KST] 자동 입찰 모드: {mode}")
+
+    for acc in accounts:
+        name = acc["name"]
+        client = NaverAdClient(name, acc["customer_id"], acc["api_key"], acc["secret_key"])
+        if not client.is_configured():
+            continue
+        try:
+            if mode == "NIGHT_PAUSE":
+                cnt = client.set_all_campaigns_lock(True)
+                print(f" - {name}: 야간 중지 완료 (캠페인 {cnt}건)")
+            elif mode == "PEAK":
+                client.set_all_campaigns_lock(False)
+                bid = acc.get("peak_bid", 300)
+                u, s = client.set_all_adgroups_bid(bid)
+                print(f" - {name}: 집중 입찰 {bid}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
+            else:
+                client.set_all_campaigns_lock(False)
+                bid = acc.get("normal_bid", 150)
+                u, s = client.set_all_adgroups_bid(bid)
+                print(f" - {name}: 일반 입찰 {bid}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
+        except Exception as e:
+            print(f" - [오류] {name}: {e}")
+
+
+if __name__ == "__main__":
+    main()
