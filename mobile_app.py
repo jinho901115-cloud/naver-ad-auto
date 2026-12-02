@@ -8,9 +8,32 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="하남 6개 사업장 광고 제어판",
+    page_title="네이버 광고 하남 6개 사업장 통합 제어판",
     page_icon="🚜",
-    layout="centered",
+    layout="wide",
+)
+
+# ▼ PC 제어판처럼 촘촘하고 깔끔하게 보이도록 여백·배지 스타일 적용
+st.markdown(
+    """
+    <style>
+    .block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1500px; }
+    .tbl-header {
+        background-color: #F0F2F5; color: #333333; font-weight: 700;
+        font-size: 13px; text-align: center; padding: 8px 4px; border-radius: 4px;
+    }
+    .badge-manual { background:#E3F2FD; color:#1565C0; padding:3px 8px; border-radius:4px; font-weight:700; font-size:12px; display:inline-block; }
+    .badge-auto   { background:#FFF3E0; color:#E65100; padding:3px 8px; border-radius:4px; font-weight:700; font-size:12px; display:inline-block; }
+    .badge-on     { background:#03C75A; color:#FFFFFF; padding:3px 10px; border-radius:4px; font-weight:700; font-size:12px; display:inline-block; }
+    .badge-off    { background:#E53935; color:#FFFFFF; padding:3px 10px; border-radius:4px; font-weight:700; font-size:12px; display:inline-block; }
+    .cell-text    { font-size: 13px; padding-top: 6px; }
+    .cell-center  { font-size: 13px; padding-top: 6px; text-align: center; }
+    .cell-blue    { font-size: 13px; padding-top: 6px; text-align: center; color: #1565C0; font-weight: 700; }
+    .row-divider  { margin: 4px 0 6px 0; border-bottom: 1px solid #ECEFF1; }
+    div[data-testid="stHorizontalBlock"] { align-items: center; }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 BASE_URL = "https://api.searchad.naver.com"
@@ -18,6 +41,7 @@ PEAK_BID = 2500
 NORMAL_BID = 1000
 NIGHT_BID = 50
 MAX_BID_LIMIT = 3000
+DEFAULT_DAILY_BUDGET = 30000
 
 
 class NaverAdClient:
@@ -90,12 +114,26 @@ class NaverAdClient:
                 )
         return stats_map
 
+    def set_all_campaigns_budget(self, daily_budget: int):
+        for camp in self.get_campaigns():
+            cid = camp["nccCampaignId"]
+            camp["dailyBudget"] = int(daily_budget)
+            camp["useDailyBudget"] = True
+            self.request("PUT", f"/ncc/campaigns/{cid}", params={"fields": "budget"}, body=camp)
+
     def set_all_campaigns_lock(self, pause: bool):
         for camp in self.get_campaigns():
             cid = camp["nccCampaignId"]
             if camp.get("userLock") != pause:
                 camp["userLock"] = pause
                 self.request("PUT", f"/ncc/campaigns/{cid}", params={"fields": "userLock"}, body=camp)
+
+    def set_auto_adgroups_lock(self, pause: bool):
+        for grp in self.get_adgroups():
+            if "자동" in grp.get("name", "") and grp.get("userLock", False) != pause:
+                gid = grp["nccAdgroupId"]
+                grp["userLock"] = pause
+                self.request("PUT", f"/ncc/adgroups/{gid}", params={"fields": "userLock"}, body=grp)
 
     def set_single_adgroup_lock(self, adgroup_id, pause: bool):
         grp = self.request("GET", f"/ncc/adgroups/{adgroup_id}")
@@ -131,6 +169,8 @@ def get_date_range(period_label):
         return d.strftime("%Y-%m-%d"), d.strftime("%Y-%m-%d")
     elif period_label == "최근 7일":
         return (today - datetime.timedelta(days=7)).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d")
+    elif period_label == "이번 달":
+        return today.replace(day=1).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d")
     s = today.strftime("%Y-%m-%d")
     return s, s
 
@@ -140,14 +180,16 @@ if "authenticated" not in st.session_state:
     st.session_state.authenticated = False
 
 if not st.session_state.authenticated:
-    st.title("🔒 하남 지게차 광고 제어판")
-    pw = st.text_input("접속 비밀번호를 입력하세요", type="password")
-    if st.button("로그인", use_container_width=True, type="primary"):
-        if pw == str(st.secrets.get("APP_PASSWORD", "1234")):
-            st.session_state.authenticated = True
-            st.rerun()
-        else:
-            st.error("비밀번호가 일치하지 않습니다.")
+    _, mid, _ = st.columns([1, 1.5, 1])
+    with mid:
+        st.title("🔒 하남 지게차 광고 제어판")
+        pw = st.text_input("접속 비밀번호를 입력하세요", type="password")
+        if st.button("로그인", use_container_width=True, type="primary"):
+            if pw == str(st.secrets.get("APP_PASSWORD", "1234")):
+                st.session_state.authenticated = True
+                st.rerun()
+            else:
+                st.error("비밀번호가 일치하지 않습니다.")
     st.stop()
 
 
@@ -164,63 +206,83 @@ clients = {
     for acc in accounts
 }
 
-# ▼ 상단 헤더 및 기간 선택
-st.title("🚜 하남 6개 사업장 광고 제어판")
-col_p, col_r = st.columns([2, 1])
-with col_p:
-    period = st.selectbox("조회 기간", ["오늘", "어제", "최근 7일"], label_visibility="collapsed")
-with col_r:
+# ▼ 상단 헤더 (PC 제어판 스타일)
+h1, h2, h3 = st.columns([5, 1.5, 1.2])
+with h1:
+    st.markdown(
+        "<h3 style='color:#03C75A; margin:0;'>N &nbsp;네이버 광고 하남 6개 사업장 통합 제어판</h3>",
+        unsafe_allow_html=True,
+    )
+with h2:
+    period = st.selectbox("조회 기간", ["오늘", "어제", "최근 7일", "이번 달"], label_visibility="collapsed")
+with h3:
     if st.button("🔄 새로고침", use_container_width=True):
         st.rerun()
 
-# ▼ 전체 일괄 제어 버튼 (모바일 터치 최적화)
-st.markdown("##### ⚡ 전체 일괄 제어")
-c1, c2 = st.columns(2)
-with c1:
-    if st.button("🟢 전체 켜기 (ON)", use_container_width=True):
+# ▼ 상단 일괄 제어 툴바
+t1, t2, t3, t4, t5, t6, t7, t8 = st.columns([1.2, 1.2, 1.3, 1.3, 1.2, 1.2, 1.1, 1.2])
+with t1:
+    if st.button("🟢 전체 켜기", use_container_width=True):
         with st.spinner("전체 켜는 중..."):
             for c in clients.values():
                 if c.is_configured():
                     c.set_all_campaigns_lock(False)
-        st.success("전체 사업장 ON 완료")
         st.rerun()
-with c2:
-    if st.button("🔴 전체 중지 (OFF)", use_container_width=True):
+with t2:
+    if st.button("🔴 전체 중지", use_container_width=True):
         with st.spinner("전체 중지 중..."):
             for c in clients.values():
                 if c.is_configured():
                     c.set_all_campaigns_lock(True)
-        st.warning("전체 사업장 중지 완료")
         st.rerun()
-
-c3, c4 = st.columns(2)
-with c3:
-    if st.button(f"🔥 집중가 ({PEAK_BID:,}원)", use_container_width=True):
+with t3:
+    if st.button("▶ 자동입찰 시작", use_container_width=True):
+        with st.spinner("자동입찰 시작 중..."):
+            for c in clients.values():
+                if c.is_configured():
+                    c.set_auto_adgroups_lock(False)
+        st.rerun()
+with t4:
+    if st.button("⏸ 자동입찰 중지", use_container_width=True):
+        with st.spinner("자동입찰 중지 중..."):
+            for c in clients.values():
+                if c.is_configured():
+                    c.set_auto_adgroups_lock(True)
+        st.rerun()
+with t5:
+    if st.button(f"🔥 집중 {PEAK_BID:,}원", use_container_width=True):
         with st.spinner("집중 입찰가 적용 중..."):
             for c in clients.values():
                 if c.is_configured():
                     c.set_all_campaigns_lock(False)
                     c.set_all_adgroups_bid(PEAK_BID)
-        st.success(f"수동 그룹 {PEAK_BID:,}원 적용 완료")
         st.rerun()
-with c4:
-    if st.button(f"🌙 야간 최저가 ({NIGHT_BID}원)", use_container_width=True):
+with t6:
+    if st.button(f"🌙 야간 {NIGHT_BID}원", use_container_width=True):
         with st.spinner("야간 최저가 적용 중..."):
             for c in clients.values():
                 if c.is_configured():
                     c.set_all_campaigns_lock(False)
                     c.set_all_adgroups_bid(NIGHT_BID)
-        st.success(f"수동 그룹 {NIGHT_BID}원 적용 완료")
         st.rerun()
+with t7:
+    daily_budget = st.number_input("일예산", min_value=1000, max_value=500000, value=DEFAULT_DAILY_BUDGET, step=1000, label_visibility="collapsed")
+with t8:
+    if st.button("일예산 적용", use_container_width=True):
+        with st.spinner("하루 예산 적용 중..."):
+            for c in clients.values():
+                if c.is_configured():
+                    c.set_all_campaigns_budget(daily_budget)
+        st.toast(f"전체 일예산 {daily_budget:,}원 적용 완료")
 
-st.divider()
+st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
-# ▼ 실시간 데이터 불러오기
+# ▼ 데이터 동기화
 since, until = get_date_range(period)
-all_data = []
+rows = []
 total_imp = total_clk = total_cost = 0
 
-with st.spinner("네이버 광고 데이터 불러오는 중..."):
+with st.spinner("6개 사업장 데이터 불러오는 중..."):
     for acc in accounts:
         name = acc["name"]
         client = clients[name]
@@ -233,74 +295,107 @@ with st.spinner("네이버 광고 데이터 불러오는 중..."):
             adgroups.sort(key=lambda g: (1 if "자동" in g.get("name", "") else 0, g.get("name", "")))
             stats = client.get_stats_by_ids([g["nccAdgroupId"] for g in adgroups], since, until)
 
-            grp_list = []
-            acc_cost = 0
-            for g in adgroups:
+            for idx, g in enumerate(adgroups):
                 gid = g["nccAdgroupId"]
                 gname = g.get("name", "")
                 is_auto = "자동" in gname
                 is_active = (not g.get("userLock", True)) and (not camp_lock.get(g.get("nccCampaignId"), False))
                 bid = int(g.get("bidAmt", 0))
                 imp, clk, cost = stats.get(gid, (0, 0, 0))
+                ctr = (clk / imp * 100.0) if imp > 0 else 0.0
+                avg_cpc = int(round(cost / clk)) if clk > 0 else 0
                 total_imp += imp
                 total_clk += clk
                 total_cost += cost
-                acc_cost += cost
-                grp_list.append({
+                rows.append({
+                    "acc_name": name, "is_first": (idx == 0),
                     "gid": gid, "gname": gname, "is_auto": is_auto,
                     "is_active": is_active, "bid": bid,
-                    "imp": imp, "clk": clk, "cost": cost,
+                    "imp": imp, "clk": clk, "ctr": ctr,
+                    "cost": cost, "avg_cpc": avg_cpc, "biz": biz,
                 })
-            all_data.append({"name": name, "biz": biz, "acc_cost": acc_cost, "groups": grp_list})
         except Exception as e:
             st.error(f"{name} 조회 오류: {e}")
 
-# ▼ 상단 요약 카드
-m1, m2, m3 = st.columns(3)
-m1.metric("총 노출", f"{total_imp:,}")
-m2.metric("총 클릭", f"{total_clk:,}")
-m3.metric("총 광고비", f"{total_cost:,}원")
+# ▼ 요약 한 줄 표시
+kst_now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S")
+total_ctr = (total_clk / total_imp * 100.0) if total_imp > 0 else 0.0
+st.caption(
+    f"조회 기준: **{period} ({since} ~ {until})** | 최근 갱신: {kst_now} | "
+    f"총 노출 **{total_imp:,}** · 총 클릭 **{total_clk:,}** · 클릭률 **{total_ctr:.2f}%** · 총 광고비 **{total_cost:,}원**"
+)
 
-st.divider()
+# ▼ 메인 표 헤더 (PC 제어판 10개 컬럼 그대로)
+col_widths = [1.2, 2.3, 0.7, 0.7, 1.8, 1.0, 0.8, 1.7, 1.1, 1.3]
+headers = ["사업장명", "광고그룹명", "방식", "상태", "입찰가(원)", "노출 / 클릭", "클릭률", "광고비 (평균 CPC)", "비즈머니", "그룹 제어"]
+h_cols = st.columns(col_widths)
+for col, title in zip(h_cols, headers):
+    col.markdown(f"<div class='tbl-header'>{title}</div>", unsafe_allow_html=True)
 
-# ▼ 사업장별 카드 (터치해서 펼치기)
-for item in all_data:
-    name = item["name"]
-    biz = item["biz"]
-    acc_cost = item["acc_cost"]
-    biz_warn = " ⚠️" if biz < 30000 else ""
+st.markdown("<div class='row-divider'></div>", unsafe_allow_html=True)
 
-    with st.expander(f"**{name}** | 비용 {acc_cost:,}원 | 잔액 {biz:,}원{biz_warn}", expanded=False):
-        for g in item["groups"]:
-            gid = g["gid"]
-            status_badge = "🟢 ON" if g["is_active"] else "🔴 중지"
-            type_badge = "자동" if g["is_auto"] else "수동"
-            avg_cpc = int(round(g["cost"] / g["clk"])) if g["clk"] > 0 else 0
+# ▼ 메인 표 데이터 행
+for r in rows:
+    cols = st.columns(col_widths)
+    acc_name = r["acc_name"]
+    gid = r["gid"]
 
-            st.markdown(f"**{g['gname']}** (`{type_badge}`) — {status_badge}")
-            st.caption(f"노출 {g['imp']:,} / 클릭 {g['clk']:,} / 광고비 {g['cost']:,}원 (평균 CPC {avg_cpc:,}원)")
+    # 1. 사업장명
+    if r["is_first"]:
+        cols[0].markdown(f"<div class='cell-text'><b>{acc_name}</b></div>", unsafe_allow_html=True)
+    else:
+        cols[0].markdown("<div class='cell-text' style='color:#999999; padding-left:14px;'>└</div>", unsafe_allow_html=True)
 
-            b1, b2 = st.columns(2)
-            with b1:
-                if st.button("ON", key=f"on_{gid}", use_container_width=True):
-                    clients[name].set_single_adgroup_lock(gid, False)
-                    st.rerun()
-            with b2:
-                if st.button("중지", key=f"off_{gid}", use_container_width=True):
-                    clients[name].set_single_adgroup_lock(gid, True)
-                    st.rerun()
+    # 2. 광고그룹명
+    cols[1].markdown(f"<div class='cell-text'>{r['gname']}</div>", unsafe_allow_html=True)
 
-            if not g["is_auto"]:
-                bc1, bc2 = st.columns([2, 1])
-                with bc1:
-                    new_bid = st.number_input(
-                        "입찰가", min_value=50, max_value=MAX_BID_LIMIT,
-                        value=min(max(g["bid"], 50), MAX_BID_LIMIT),
-                        step=100, key=f"bid_{gid}", label_visibility="collapsed"
-                    )
-                with bc2:
-                    if st.button("변경", key=f"set_{gid}", use_container_width=True):
-                        clients[name].set_single_adgroup_bid(gid, new_bid)
-                        st.success(f"{new_bid:,}원 변경 완료")
-                        st.rerun()
-            st.markdown("---")
+    # 3. 방식
+    type_html = "<span class='badge-auto'>자동</span>" if r["is_auto"] else "<span class='badge-manual'>수동</span>"
+    cols[2].markdown(f"<div class='cell-center'>{type_html}</div>", unsafe_allow_html=True)
+
+    # 4. 상태
+    status_html = "<span class='badge-on'>ON</span>" if r["is_active"] else "<span class='badge-off'>중지</span>"
+    cols[3].markdown(f"<div class='cell-center'>{status_html}</div>", unsafe_allow_html=True)
+
+    # 5. 입찰가
+    if r["is_auto"]:
+        cols[4].markdown("<div class='cell-center' style='color:#E65100; font-weight:700;'>자동입찰</div>", unsafe_allow_html=True)
+    else:
+        b_in, b_btn = cols[4].columns([1.4, 0.9])
+        new_bid = b_in.number_input(
+            "입찰가", min_value=50, max_value=MAX_BID_LIMIT,
+            value=min(max(r["bid"], 50), MAX_BID_LIMIT),
+            step=100, key=f"bid_{gid}", label_visibility="collapsed"
+        )
+        if b_btn.button("변경", key=f"set_{gid}", use_container_width=True):
+            clients[acc_name].set_single_adgroup_bid(gid, new_bid)
+            st.toast(f"[{acc_name}] {new_bid:,}원 변경 완료")
+            st.rerun()
+
+    # 6. 노출 / 클릭
+    cols[5].markdown(f"<div class='cell-center'>{r['imp']:,} / {r['clk']:,}</div>", unsafe_allow_html=True)
+
+    # 7. 클릭률
+    cols[6].markdown(f"<div class='cell-center'>{r['ctr']:.2f}%</div>", unsafe_allow_html=True)
+
+    # 8. 광고비 (평균 CPC)
+    cpc_txt = f"CPC {r['avg_cpc']:,}원" if r["clk"] > 0 else "클릭없음"
+    cols[7].markdown(f"<div class='cell-blue'>{r['cost']:,}원 ({cpc_txt})</div>", unsafe_allow_html=True)
+
+    # 9. 비즈머니
+    if r["is_first"]:
+        biz_color = "#E53935" if r["biz"] < 30000 else "#222222"
+        cols[8].markdown(f"<div class='cell-center' style='color:{biz_color}; font-weight:700;'>{r['biz']:,}원</div>", unsafe_allow_html=True)
+    else:
+        cols[8].markdown("", unsafe_allow_html=True)
+
+    # 10. 그룹 제어
+    c_on, c_off = cols[9].columns([1, 1])
+    if c_on.button("ON", key=f"on_{gid}", use_container_width=True):
+        clients[acc_name].set_single_adgroup_lock(gid, False)
+        st.rerun()
+    if c_off.button("중지", key=f"off_{gid}", use_container_width=True):
+        clients[acc_name].set_single_adgroup_lock(gid, True)
+        st.rerun()
+
+    st.markdown("<div class='row-divider'></div>", unsafe_allow_html=True)
