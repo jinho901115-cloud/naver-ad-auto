@@ -334,8 +334,12 @@ for col, title in zip(h_cols, headers):
 
 st.markdown("<div class='row-divider'></div>", unsafe_allow_html=True)
 
+hide_auto = st.checkbox("자동입찰 그룹 숨기기", value=True)
+
 # ▼ 메인 표 데이터 행
 for r in rows:
+    if hide_auto and r["is_auto"]:
+        continue
     cols = st.columns(col_widths)
     acc_name = r["acc_name"]
     gid = r["gid"]
