@@ -8,7 +8,11 @@ import time
 import requests
 
 BASE_URL = "https://api.searchad.naver.com"
-MAX_BID_LIMIT = 2500
+
+# ▼ 단가 핵심 설정 (필요시 여기 숫자만 변경)
+PEAK_BID = 2000           # 집중 시간대(07~10시, 15~17시) 입찰가
+NORMAL_BID = 1000         # 일반 시간대 입찰가
+MAX_BID_LIMIT = 2500      # 최대 입찰가 상한선
 ANOMALY_MIN_IMP = 10
 ANOMALY_CTR_LIMIT = 25.0
 
@@ -156,7 +160,7 @@ def main():
     else:
         mode = "NORMAL"
 
-    print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')} KST] 자동 입찰 모드: {mode} (상한선 {MAX_BID_LIMIT:,}원)")
+    print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')} KST] 자동 입찰 모드: {mode} (집중 {PEAK_BID:,}원 / 일반 {NORMAL_BID:,}원 / 상한 {MAX_BID_LIMIT:,}원)")
 
     for acc in accounts:
         name = acc["name"]
@@ -169,16 +173,14 @@ def main():
                 print(f" - {name}: 야간 중지 완료 (캠페인 {cnt}건)")
             elif mode == "PEAK":
                 client.set_all_campaigns_lock(False)
-                bid = acc.get("peak_bid", 300)
-                u, s, applied = client.set_all_adgroups_bid(bid)
+                u, s, applied = client.set_all_adgroups_bid(PEAK_BID)
                 print(f" - {name}: 집중 입찰 {applied:,}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
                 paused = client.check_and_pause_anomalies(today_str)
                 for p in paused:
                     print(f"   [이상 클릭 자동 중지] {name} - {p}")
             else:
                 client.set_all_campaigns_lock(False)
-                bid = acc.get("normal_bid", 150)
-                u, s, applied = client.set_all_adgroups_bid(bid)
+                u, s, applied = client.set_all_adgroups_bid(NORMAL_BID)
                 print(f" - {name}: 일반 입찰 {applied:,}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
                 paused = client.check_and_pause_anomalies(today_str)
                 for p in paused:
