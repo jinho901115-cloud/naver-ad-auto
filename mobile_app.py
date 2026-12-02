@@ -30,7 +30,7 @@ class NaverAdClient:
     def is_configured(self):
         return bool(self.customer_id and self.api_key and self.secret_key)
 
-    def _headers(self, method, uri):
+def _headers(self, method, uri):
         timestamp = str(round(time.time() * 1000))
         message = f"{timestamp}.{method}.{uri}"
         signature = base64.b64encode(
@@ -39,14 +39,15 @@ class NaverAdClient:
                 message.encode("utf-8"),
                 hashlib.sha256,
             ).digest()
-        ).decode("utf-8")
-        return {
+        ).decode("ascii")
+        headers = {
             "Content-Type": "application/json; charset=UTF-8",
             "X-Timestamp": timestamp,
-            "X-API-KEY": self.api_key,
-            "X-Customer": self.customer_id,
+            "X-API-KEY": self.api_key.encode("ascii").decode("ascii"),
+            "X-Customer": self.customer_id.encode("ascii").decode("ascii"),
             "X-Signature": signature,
         }
+        return headers
 
     def request(self, method, uri, params=None, body=None):
         res = requests.request(
