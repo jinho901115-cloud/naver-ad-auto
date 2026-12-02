@@ -2,8 +2,8 @@ name: Naver Ad Auto Bidder
 
 on:
   schedule:
-    # 한국 시간(KST) 기준: 06시, 07시, 10시, 15시, 17시, 21시
-    - cron: "0 21,22,1,6,8,12 * * *"
+    # 한국시간(KST) 기준 매일 05시, 10시, 15시, 17시, 21시 정각 실행
+    - cron: '0 20,1,6,8,12 * * *'
   workflow_dispatch:
 
 jobs:
@@ -16,12 +16,12 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.11'
 
       - name: Install dependencies
         run: pip install requests
 
-      - name: Run auto bidder
+      - name: Run auto_bidder.py
         env:
           ACCOUNTS_JSON: ${{ secrets.ACCOUNTS_JSON }}
         run: python auto_bidder.py
