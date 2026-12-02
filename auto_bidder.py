@@ -8,6 +8,9 @@ import time
 import requests
 
 BASE_URL = "https://api.searchad.naver.com"
+MAX_BID_LIMIT = 2500
+ANOMALY_MIN_IMP = 10
+ANOMALY_CTR_LIMIT = 25.0
 
 
 class NaverAdClient:
@@ -47,9 +50,34 @@ class NaverAdClient:
             raise Exception(f"{res.status_code} | {res.text}")
         return res.json() if res.text else {}
 
+    def get_campaigns(self):
+        return self.request("GET", "/ncc/campaigns")
+
+    def get_adgroups(self):
+        return self.request("GET", "/ncc/adgroups")
+
+    def get_stats_by_ids(self, ids, since, until):
+        stats_map = {item_id: (0, 0, 0) for item_id in ids}
+        if not ids:
+            return stats_map
+        params = {
+            "ids": ",".join(ids),
+            "fields": json.dumps(["impCnt", "clkCnt", "salesAmt"]),
+            "timeRange": json.dumps({"since": since, "until": until}),
+        }
+        data = self.request("GET", "/stats", params=params)
+        for r in data.get("data", []):
+            item_id = r.get("id")
+            if item_id in stats_map:
+                imp = int(r.get("impCnt", 0))
+                clk = int(r.get("clkCnt", 0))
+                cost = int(round(float(r.get("salesAmt", 0))))
+                stats_map[item_id] = (imp, clk, cost)
+        return stats_map
+
     def set_all_campaigns_lock(self, pause: bool):
         updated = 0
-        for camp in self.request("GET", "/ncc/campaigns"):
+        for camp in self.get_campaigns():
             cid = camp["nccCampaignId"]
             if camp.get("userLock") != pause:
                 camp["userLock"] = pause
@@ -57,14 +85,23 @@ class NaverAdClient:
                 updated += 1
         return updated
 
+    def set_single_adgroup_lock(self, adgroup_id, pause: bool):
+        grp = self.request("GET", f"/ncc/adgroups/{adgroup_id}")
+        if grp.get("userLock", False) != pause:
+            grp["userLock"] = pause
+            self.request("PUT", f"/ncc/adgroups/{adgroup_id}", params={"fields": "userLock"}, body=grp)
+            return True
+        return False
+
     def set_all_adgroups_bid(self, bid_amount: int):
+        target_bid = min(int(bid_amount), MAX_BID_LIMIT)
         updated, skipped = 0, 0
-        for grp in self.request("GET", "/ncc/adgroups"):
+        for grp in self.get_adgroups():
             if "자동" in grp.get("name", ""):
                 skipped += 1
                 continue
             gid = grp["nccAdgroupId"]
-            grp["bidAmt"] = int(bid_amount)
+            grp["bidAmt"] = target_bid
             try:
                 self.request("PUT", f"/ncc/adgroups/{gid}", params={"fields": "bidAmt"}, body=grp)
                 updated += 1
@@ -73,7 +110,31 @@ class NaverAdClient:
                     skipped += 1
                 else:
                     raise e
-        return updated, skipped
+        return updated, skipped, target_bid
+
+    def check_and_pause_anomalies(self, today_str):
+        paused_list = []
+        campaigns = self.get_campaigns()
+        camp_lock_map = {c["nccCampaignId"]: c.get("userLock", False) for c in campaigns}
+        adgroups = self.get_adgroups()
+        gids = [g["nccAdgroupId"] for g in adgroups]
+        stats_map = self.get_stats_by_ids(gids, today_str, today_str)
+
+        for grp in adgroups:
+            gid = grp["nccAdgroupId"]
+            gname = grp.get("name", "")
+            cid = grp.get("nccCampaignId")
+            is_active = (not grp.get("userLock", True)) and (not camp_lock_map.get(cid, False))
+            if not is_active:
+                continue
+
+            imp, clk, cost = stats_map.get(gid, (0, 0, 0))
+            ctr = (clk / imp * 100.0) if imp > 0 else 0.0
+
+            if imp >= ANOMALY_MIN_IMP and ctr > ANOMALY_CTR_LIMIT:
+                self.set_single_adgroup_lock(gid, True)
+                paused_list.append(f"{gname} (노출 {imp} / 클릭 {clk} / CTR {ctr:.2f}%)")
+        return paused_list
 
 
 def main():
@@ -83,9 +144,9 @@ def main():
 
     accounts = json.loads(raw_json)
 
-    # 한국 시간(KST) 기준 현재 시각 계산
     kst = datetime.timezone(datetime.timedelta(hours=9))
     now = datetime.datetime.now(kst)
+    today_str = now.strftime("%Y-%m-%d")
     hour = now.hour
 
     if hour >= 21 or hour < 6:
@@ -95,7 +156,7 @@ def main():
     else:
         mode = "NORMAL"
 
-    print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')} KST] 자동 입찰 모드: {mode}")
+    print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')} KST] 자동 입찰 모드: {mode} (상한선 {MAX_BID_LIMIT:,}원)")
 
     for acc in accounts:
         name = acc["name"]
@@ -109,13 +170,19 @@ def main():
             elif mode == "PEAK":
                 client.set_all_campaigns_lock(False)
                 bid = acc.get("peak_bid", 300)
-                u, s = client.set_all_adgroups_bid(bid)
-                print(f" - {name}: 집중 입찰 {bid}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
+                u, s, applied = client.set_all_adgroups_bid(bid)
+                print(f" - {name}: 집중 입찰 {applied:,}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
+                paused = client.check_and_pause_anomalies(today_str)
+                for p in paused:
+                    print(f"   [이상 클릭 자동 중지] {name} - {p}")
             else:
                 client.set_all_campaigns_lock(False)
                 bid = acc.get("normal_bid", 150)
-                u, s = client.set_all_adgroups_bid(bid)
-                print(f" - {name}: 일반 입찰 {bid}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
+                u, s, applied = client.set_all_adgroups_bid(bid)
+                print(f" - {name}: 일반 입찰 {applied:,}원 적용 (수동 {u}건, 자동 건너뜀 {s}건)")
+                paused = client.check_and_pause_anomalies(today_str)
+                for p in paused:
+                    print(f"   [이상 클릭 자동 중지] {name} - {p}")
         except Exception as e:
             print(f" - [오류] {name}: {e}")
 
