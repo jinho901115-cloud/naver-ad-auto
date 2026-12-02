@@ -2,8 +2,7 @@ name: Naver Ad Auto Bidder
 
 on:
   schedule:
-    # 한국시간(KST) 기준 매일 05시, 10시, 15시, 17시, 21시 정각 실행
-    - cron: '0 20,1,6,8,12 * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
 
 jobs:
