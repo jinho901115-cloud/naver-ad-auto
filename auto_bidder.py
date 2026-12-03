@@ -8,10 +8,9 @@ import time
 import requests
 
 BASE_URL = "https://api.searchad.naver.com"
-PEAK_BID = 2500
-NORMAL_BID = 1000
-NIGHT_BID = 50
-MAX_BID_LIMIT = 3000
+PEAK_BID = 2500     # 집중 시간대 (05~10시, 15~17시)
+NORMAL_BID = 1000   # 일반 시간대
+NIGHT_BID = 1000    # 기존 50 -> 1000으로 변경 (24시간 운영)
 
 
 class NaverAdClient:
