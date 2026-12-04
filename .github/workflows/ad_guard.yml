@@ -1,0 +1,37 @@
+name: Naver Ad Fraud Guard (24/7)
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'   # 10분마다 자동 실행
+  workflow_dispatch:          # 수동 즉시 실행 버튼
+
+permissions:
+  contents: write
+
+jobs:
+  run-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run fraud guard
+        env:
+          ACCOUNTS_JSON: ${{ secrets.ACCOUNTS_JSON }}
+        run: python github_ad_guard.py
+
+      - name: Save guard state
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add guard_state.json
+          git diff --staged --quiet || git commit -m "update guard state [skip ci]"
+          git push
